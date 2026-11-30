@@ -46,6 +46,7 @@ export class AslYoloRecognizer {
   private lastHandAt = 0;
   private lastStableLabel = "";
   private stableCount = 0;
+  private lastPrediction?: AslStableLetter;
   private lockedUntilRelease = false;
   private inFlight = false;
   private stopped = true;
@@ -322,21 +323,40 @@ export class AslYoloRecognizer {
         status: "Show one ASL letter clearly; lower your hand between letters.",
         modelReady: Boolean(this.session),
       });
+    } else if (this.lockedUntilRelease) {
+      // Keep the waiting message current while a committed sign is being released.
+      const current = this.lastPrediction;
+      this.onUpdate({
+        handDetected: false,
+        status: current
+          ? `Lower your hand to sign again. Current prediction: ${current.label} (${Math.round(current.confidence * 100)}%).`
+          : "Lower your hand to sign again.",
+        prediction: current,
+        modelReady: Boolean(this.session),
+      });
     }
   }
 
   private consumePrediction(letter: AslStableLetter, timestamp: number): void {
     this.lastHandAt = timestamp;
+    this.lastPrediction = letter;
     if (letter.confidence < CONFIDENCE_THRESHOLD) {
       // Low-confidence frames cannot count toward a stable sign.
       this.lastStableLabel = "";
       this.stableCount = 0;
-      this.onUpdate({
-        handDetected: true,
-        status: `Unclear sign (${Math.round(letter.confidence * 100)}%). Try again or type.`,
-        prediction: letter,
-        modelReady: true,
-      });
+      this.onUpdate(this.lockedUntilRelease
+        ? {
+          handDetected: true,
+          status: `Lower your hand to sign again. Current prediction: ${letter.label} (${Math.round(letter.confidence * 100)}%).`,
+          prediction: letter,
+          modelReady: true,
+        }
+        : {
+          handDetected: true,
+          status: `Unclear sign (${Math.round(letter.confidence * 100)}%). Try again or type.`,
+          prediction: letter,
+          modelReady: true,
+        });
       return;
     }
 
@@ -369,7 +389,7 @@ export class AslYoloRecognizer {
 
     this.onUpdate({
       handDetected: true,
-      status: `Added ${letter.label}. Lower your hand to sign again.`,
+      status: `Lower your hand to sign again. Current prediction: ${letter.label} (${Math.round(letter.confidence * 100)}%).`,
       prediction: letter,
       modelReady: true,
     });
