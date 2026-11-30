@@ -200,9 +200,14 @@ export class AslYoloRecognizer {
           inputSource: result.source ?? "none",
         };
         if (!result.letter) {
+          // A visible hand with no class prediction also breaks the consecutive streak.
+          this.lastStableLabel = "";
+          this.stableCount = 0;
           this.onUpdate({
             handDetected: true,
-            status: "Hand tracked, but the letter is unclear. Keep your whole hand in view and adjust its distance.",
+            status: this.lockedUntilRelease
+              ? "Lower your hand to sign again."
+              : "Hand tracked, but the letter is unclear. Keep your whole hand in view and adjust its distance.",
             modelReady: true,
             debug,
           });
