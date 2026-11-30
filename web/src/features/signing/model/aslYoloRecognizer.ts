@@ -1,0 +1,377 @@
+import { FilesetResolver, HandLandmarker } from "@mediapipe/tasks-vision";
+import * as ort from "onnxruntime-web";
+
+const IMAGE_SIZE = 512;
+const SAMPLE_INTERVAL_MS = 1000 / 15;
+const CONFIDENCE_THRESHOLD = 0.85;
+const STABLE_PREDICTIONS_REQUIRED = 5;
+const RELEASE_TO_REARM_MS = 350;
+const MEDIAPIPE_VERSION = "1.2.0";
+const ORT_VERSION = "1.31.1";
+
+export interface AslStableLetter {
+  label: string;
+  confidence: number;
+}
+
+export interface AslRecognitionSnapshot {
+  handDetected: boolean;
+  status: string;
+  prediction?: AslStableLetter;
+  modelReady: boolean;
+}
+
+interface ModelManifest {
+  inputName: string;
+  outputName: string;
+  inputSize: number;
+  confidenceThreshold: number;
+  outputFormat: string;
+}
+
+type OnUpdate = (state: AslRecognitionSnapshot) => void;
+type OnStableLetter = (letter: AslStableLetter) => void;
+type FrameCrop = { x: number; y: number; width: number; height: number };
+type FramePrediction = { letter?: AslStableLetter };
+
+/** Runs the approved ASL detector in the browser; camera frames never leave this tab. */
+export class AslYoloRecognizer {
+  private stream?: MediaStream;
+  private handLandmarker?: HandLandmarker;
+  private session?: ort.InferenceSession;
+  private manifest?: ModelManifest;
+  private labels: string[] = [];
+  private animationFrame = 0;
+  private lastSampleAt = 0;
+  private lastHandAt = 0;
+  private lastStableLabel = "";
+  private stableCount = 0;
+  private lockedUntilRelease = false;
+  private inFlight = false;
+  private stopped = true;
+  private readonly canvas = document.createElement("canvas");
+  private readonly context = this.canvas.getContext("2d", { willReadFrequently: true });
+
+  constructor(
+    private readonly video: HTMLVideoElement,
+    private readonly onUpdate: OnUpdate,
+    private readonly onStableLetter: OnStableLetter,
+  ) {
+    this.canvas.width = IMAGE_SIZE;
+    this.canvas.height = IMAGE_SIZE;
+  }
+
+  async start(): Promise<void> {
+    this.stopped = false;
+    this.onUpdate({ handDetected: false, status: "Requesting camera permission…", modelReady: false });
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
+      });
+      if (this.stopped) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      this.stream = stream;
+      this.video.srcObject = stream;
+      await this.video.play();
+      if (this.stopped) return;
+
+      this.onUpdate({ handDetected: false, status: "Camera open. Loading hand tracking and the ASL A–Z model…", modelReady: false });
+      ort.env.wasm.wasmPaths = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ORT_VERSION}/dist/`;
+      ort.env.wasm.numThreads = 1;
+      const visionFiles = await FilesetResolver.forVisionTasks(
+        `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MEDIAPIPE_VERSION}/wasm`,
+      );
+      if (this.stopped) return;
+      const handLandmarker = await HandLandmarker.createFromOptions(visionFiles, {
+        baseOptions: { modelAssetPath: `${import.meta.env.BASE_URL}models/hand_landmarker.task` },
+        runningMode: "VIDEO",
+        numHands: 1,
+      });
+      if (this.stopped) {
+        handLandmarker.close();
+        return;
+      }
+      this.handLandmarker = handLandmarker;
+      await this.loadModel();
+      if (!this.stopped) this.animationFrame = requestAnimationFrame(this.processFrame);
+    } catch (error) {
+      if (this.stopped) {
+        await this.stop();
+        return;
+      }
+      this.onUpdate({
+        handDetected: false,
+        status: error instanceof Error ? error.message : "Could not start ASL sign recognition.",
+        modelReady: false,
+      });
+      await this.stop();
+      throw error;
+    }
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    cancelAnimationFrame(this.animationFrame);
+    this.handLandmarker?.close();
+    this.handLandmarker = undefined;
+    this.session?.release();
+    this.session = undefined;
+    this.manifest = undefined;
+    this.labels = [];
+    this.stream?.getTracks().forEach((track) => track.stop());
+    this.stream = undefined;
+    this.video.pause();
+    this.video.srcObject = null;
+  }
+
+  private async loadModel(): Promise<void> {
+    const root = `${import.meta.env.BASE_URL}models/asl-alphabet/`;
+    const [manifestResponse, labelsResponse] = await Promise.all([
+      fetch(`${root}manifest.json`),
+      fetch(`${root}labels.json`),
+    ]);
+    if (!manifestResponse.ok || !labelsResponse.ok) {
+      throw new Error("The ASL A–Z model files could not be loaded.");
+    }
+
+    const manifest = (await manifestResponse.json()) as ModelManifest;
+    const labels = (await labelsResponse.json()) as string[];
+    if (this.stopped) return;
+    if (manifest.inputSize !== IMAGE_SIZE || manifest.outputFormat !== "xyxy-confidence-class"
+      || labels.length !== 26 || !labels.every((label) => /^[A-Z]$/.test(label))) {
+      throw new Error("The ASL model settings do not match the browser recognizer.");
+    }
+
+    const session = await ort.InferenceSession.create(
+      `${root}asl_unified_letters_yolo11n_mp_best.onnx`,
+      { executionProviders: ["wasm"] },
+    );
+    if (this.stopped) {
+      await session.release();
+      return;
+    }
+    this.session = session;
+    this.manifest = manifest;
+    this.labels = labels;
+    this.onUpdate({ handDetected: false, status: "Camera ready. Show one ASL letter sign.", modelReady: true });
+  }
+
+  private processFrame = (timestamp: number): void => {
+    if (this.stopped) return;
+    this.animationFrame = requestAnimationFrame(this.processFrame);
+    if (this.inFlight || timestamp - this.lastSampleAt < SAMPLE_INTERVAL_MS || !this.session || !this.handLandmarker) return;
+    if (this.video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !this.context) return;
+
+    this.lastSampleAt = timestamp;
+    this.inFlight = true;
+    try {
+      const result = this.handLandmarker.detectForVideo(this.video, timestamp);
+      const landmarks = result.landmarks[0];
+      if (!landmarks) {
+        this.handleNoDetection(timestamp);
+        this.inFlight = false;
+        return;
+      }
+
+      this.lastHandAt = timestamp;
+      const handCrop = this.cropAroundHand(landmarks, this.video.videoWidth, this.video.videoHeight);
+      void this.classifyFrame(handCrop)
+      .then((letter) => {
+        if (this.stopped) return;
+        if (!letter) {
+          this.onUpdate({
+            handDetected: true,
+            status: "Hand tracked, but the letter is unclear. Keep your whole hand in view and adjust its distance.",
+            modelReady: true,
+          });
+          return;
+        }
+        this.consumePrediction(letter, timestamp);
+      })
+      .catch((error: unknown) => {
+        if (!this.stopped) {
+          this.onUpdate({
+            handDetected: false,
+            status: error instanceof Error ? error.message : "ASL recognition failed for this frame.",
+            modelReady: Boolean(this.session),
+          });
+        }
+      })
+      .finally(() => { this.inFlight = false; });
+    } catch (error) {
+      this.inFlight = false;
+      if (!this.stopped) {
+        this.onUpdate({
+          handDetected: false,
+          status: error instanceof Error ? error.message : "Hand tracking failed for this frame.",
+          modelReady: Boolean(this.session),
+        });
+      }
+    }
+  };
+
+  private async classifyFrame(handCrop: FrameCrop): Promise<AslStableLetter | undefined> {
+    const context = this.context;
+    const session = this.session;
+    const manifest = this.manifest;
+    if (!context || !session || !manifest || !this.video.videoWidth || !this.video.videoHeight) return undefined;
+
+    // Keep the model's original full-frame view as the primary input.
+    const fullFrame = { x: 0, y: 0, width: this.video.videoWidth, height: this.video.videoHeight };
+    const fullFramePrediction = await this.predictCrop(fullFrame);
+    if (this.stopped || (fullFramePrediction.letter?.confidence ?? 0) >= CONFIDENCE_THRESHOLD) {
+      return fullFramePrediction.letter;
+    }
+
+    // Use landmarks only for a second, closer view when the full-frame result is weak.
+    const handCropPrediction = await this.predictCrop(handCrop);
+    if (this.stopped) return undefined;
+    return (handCropPrediction.letter?.confidence ?? 0) > (fullFramePrediction.letter?.confidence ?? 0)
+      ? handCropPrediction.letter
+      : fullFramePrediction.letter;
+  }
+
+  private async predictCrop(crop: FrameCrop): Promise<FramePrediction> {
+    const context = this.context;
+    const session = this.session;
+    const manifest = this.manifest;
+    if (!context || !session || !manifest) return {};
+
+    // Preserve aspect ratio and use the same gray padding as YOLO letterboxing.
+    const scale = Math.min(IMAGE_SIZE / crop.width, IMAGE_SIZE / crop.height);
+    const width = Math.round(crop.width * scale);
+    const height = Math.round(crop.height * scale);
+    const left = Math.floor((IMAGE_SIZE - width) / 2);
+    const top = Math.floor((IMAGE_SIZE - height) / 2);
+    context.fillStyle = "rgb(114, 114, 114)";
+    context.fillRect(0, 0, IMAGE_SIZE, IMAGE_SIZE);
+    context.drawImage(this.video, crop.x, crop.y, crop.width, crop.height, left, top, width, height);
+
+    const pixels = context.getImageData(0, 0, IMAGE_SIZE, IMAGE_SIZE).data;
+    const planeSize = IMAGE_SIZE * IMAGE_SIZE;
+    const input = new Float32Array(planeSize * 3);
+    for (let pixel = 0; pixel < planeSize; pixel += 1) {
+      const source = pixel * 4;
+      input[pixel] = pixels[source] / 255;
+      input[planeSize + pixel] = pixels[source + 1] / 255;
+      input[planeSize * 2 + pixel] = pixels[source + 2] / 255;
+    }
+
+    const tensor = new ort.Tensor("float32", input, [1, 3, IMAGE_SIZE, IMAGE_SIZE]);
+    const outputs = await session.run({ [manifest.inputName]: tensor });
+    if (this.stopped) return {};
+    const output = outputs[manifest.outputName];
+    const detections = output?.data as Float32Array | undefined;
+    if (!output || !detections || output.dims.length !== 3 || output.dims[2] !== 6) {
+      throw new Error("The ASL model returned an invalid detection result.");
+    }
+
+    let bestConfidence = 0;
+    let bestClass = -1;
+    for (let offset = 0; offset < detections.length; offset += 6) {
+      const confidence = detections[offset + 4];
+      const classIndex = Math.round(detections[offset + 5]);
+      if (confidence > bestConfidence && classIndex >= 0 && classIndex < this.labels.length) {
+        bestConfidence = confidence;
+        bestClass = classIndex;
+      }
+    }
+    if (bestClass < 0) return {};
+
+    return { letter: { label: this.labels[bestClass], confidence: bestConfidence } };
+  }
+
+  private cropAroundHand(
+    landmarks: Array<{ x: number; y: number }>,
+    frameWidth: number,
+    frameHeight: number,
+  ): FrameCrop {
+    const minX = Math.min(...landmarks.map((point) => point.x)) * frameWidth;
+    const maxX = Math.max(...landmarks.map((point) => point.x)) * frameWidth;
+    const minY = Math.min(...landmarks.map((point) => point.y)) * frameHeight;
+    const maxY = Math.max(...landmarks.map((point) => point.y)) * frameHeight;
+    const handSize = Math.max(maxX - minX, maxY - minY);
+    const cropSize = handSize * 1.8;
+    return this.clampSquareCrop((minX + maxX) / 2, (minY + maxY) / 2, cropSize, {
+      x: 0,
+      y: 0,
+      width: frameWidth,
+      height: frameHeight,
+    });
+  }
+
+  private clampSquareCrop(centerX: number, centerY: number, size: number, frame: FrameCrop): FrameCrop {
+    const cropSize = Math.max(1, Math.min(size, frame.width, frame.height));
+    const x = Math.max(frame.x, Math.min(frame.x + frame.width - cropSize, centerX - cropSize / 2));
+    const y = Math.max(frame.y, Math.min(frame.y + frame.height - cropSize, centerY - cropSize / 2));
+    return { x, y, width: cropSize, height: cropSize };
+  }
+
+  private handleNoDetection(timestamp: number): void {
+    // A missing hand breaks the consecutive-prediction streak immediately.
+    this.lastStableLabel = "";
+    this.stableCount = 0;
+    if (timestamp - this.lastHandAt > RELEASE_TO_REARM_MS) {
+      this.lockedUntilRelease = false;
+      this.onUpdate({
+        handDetected: false,
+        status: "Show one ASL letter clearly; lower your hand between letters.",
+        modelReady: Boolean(this.session),
+      });
+    }
+  }
+
+  private consumePrediction(letter: AslStableLetter, timestamp: number): void {
+    this.lastHandAt = timestamp;
+    if (letter.confidence < CONFIDENCE_THRESHOLD) {
+      // Low-confidence frames cannot count toward a stable sign.
+      this.lastStableLabel = "";
+      this.stableCount = 0;
+      this.onUpdate({
+        handDetected: true,
+        status: `Unclear sign (${Math.round(letter.confidence * 100)}%). Try again or type.`,
+        prediction: letter,
+        modelReady: true,
+      });
+      return;
+    }
+
+    if (!this.lockedUntilRelease) {
+      // Require five consecutive confident frames of the same letter.
+      if (letter.label === this.lastStableLabel) this.stableCount += 1;
+      else {
+        this.lastStableLabel = letter.label;
+        this.stableCount = 1;
+      }
+      if (this.stableCount < STABLE_PREDICTIONS_REQUIRED) {
+        this.onUpdate({
+          handDetected: true,
+          status: `Confirming ${letter.label} (${this.stableCount}/${STABLE_PREDICTIONS_REQUIRED}).`,
+          prediction: letter,
+          modelReady: true,
+        });
+        return;
+      }
+      this.lockedUntilRelease = true;
+      this.onStableLetter(letter);
+      this.onUpdate({
+        handDetected: true,
+        status: `Added ${letter.label}. Lower your hand to sign again.`,
+        prediction: letter,
+        modelReady: true,
+      });
+      return;
+    }
+
+    this.onUpdate({
+      handDetected: true,
+      status: `Added ${letter.label}. Lower your hand to sign again.`,
+      prediction: letter,
+      modelReady: true,
+    });
+  }
+}
