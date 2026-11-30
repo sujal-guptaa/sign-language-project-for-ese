@@ -98,7 +98,31 @@ export function SigningPage() {
 
         <p className={`signing-status ${status === "error" ? "is-error" : ""}`} role="status">{message}</p>
         <label className="signing-draft-label" htmlFor="signing-draft">Recognized letters</label>
-        <textarea id="signing-draft" value={draft} onChange={(event) => setDraft(event.target.value)} rows={4} />
+        <div style={{ display: "flex", alignItems: "stretch", gap: 8 }}>
+          <textarea
+            id="signing-draft"
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            rows={4}
+            style={{ flex: 1 }}
+          />
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <button
+              type="button"
+              onClick={() => setDraft((current) => current && !/\s$/.test(current) ? `${current} ` : current)}
+              aria-label="Add a space"
+            >
+              Space
+            </button>
+            <button
+              type="button"
+              onClick={() => setDraft((current) => Array.from(current).slice(0, -1).join(""))}
+              aria-label="Delete the last character"
+            >
+              Backspace
+            </button>
+          </div>
+        </div>
         <p className="signing-note">Show one hand clearly, hold each letter briefly, and lower your hand between letters.</p>
         <p className="signing-note">The model checks the full camera view first and uses hand coordinates for a closer retry when needed.</p>
         {import.meta.env.DEV && (
