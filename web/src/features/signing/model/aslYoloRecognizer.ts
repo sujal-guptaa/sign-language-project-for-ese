@@ -6,8 +6,6 @@ const SAMPLE_INTERVAL_MS = 1000 / 15;
 const CONFIDENCE_THRESHOLD = 0.85;
 const STABLE_PREDICTIONS_REQUIRED = 5;
 const RELEASE_TO_REARM_MS = 350;
-const MEDIAPIPE_VERSION = "1.2.0";
-const ORT_VERSION = "1.31.1";
 
 export interface AslStableLetter {
   label: string;
@@ -81,10 +79,11 @@ export class AslYoloRecognizer {
       if (this.stopped) return;
 
       this.onUpdate({ handDetected: false, status: "Camera open. Loading hand tracking and the ASL A–Z model…", modelReady: false });
-      ort.env.wasm.wasmPaths = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ORT_VERSION}/dist/`;
+      // Serve matching local runtime assets so recognition also works offline.
+      ort.env.wasm.wasmPaths = `${import.meta.env.BASE_URL}runtime/onnxruntime/`;
       ort.env.wasm.numThreads = 1;
       const visionFiles = await FilesetResolver.forVisionTasks(
-        `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MEDIAPIPE_VERSION}/wasm`,
+        `${import.meta.env.BASE_URL}runtime/mediapipe`,
       );
       if (this.stopped) return;
       const handLandmarker = await HandLandmarker.createFromOptions(visionFiles, {
