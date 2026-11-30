@@ -296,7 +296,8 @@ export class AslYoloRecognizer {
     const minY = Math.min(...landmarks.map((point) => point.y)) * frameHeight;
     const maxY = Math.max(...landmarks.map((point) => point.y)) * frameHeight;
     const handSize = Math.max(maxX - minX, maxY - minY);
-    const cropSize = handSize * 1.8;
+    // A minimum crop keeps distant hands large enough to preserve useful detail.
+    const cropSize = Math.max(handSize * 1.8, 0.3 * Math.min(frameWidth, frameHeight));
     return this.clampSquareCrop((minX + maxX) / 2, (minY + maxY) / 2, cropSize, {
       x: 0,
       y: 0,
