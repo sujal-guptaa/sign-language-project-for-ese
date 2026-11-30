@@ -17,6 +17,13 @@ export interface AslRecognitionSnapshot {
   status: string;
   prediction?: AslStableLetter;
   modelReady: boolean;
+  debug?: AslRecognitionDebug;
+}
+
+export interface AslRecognitionDebug {
+  topPredictions: AslStableLetter[];
+  handBoxHeightPercent: number;
+  inputSource: "full-frame" | "hand-crop" | "none";
 }
 
 interface ModelManifest {
@@ -30,7 +37,12 @@ interface ModelManifest {
 type OnUpdate = (state: AslRecognitionSnapshot) => void;
 type OnStableLetter = (letter: AslStableLetter) => void;
 type FrameCrop = { x: number; y: number; width: number; height: number };
-type FramePrediction = { letter?: AslStableLetter };
+type HandCrop = FrameCrop & { boxHeightPercent: number };
+type FramePrediction = {
+  letter?: AslStableLetter;
+  topPredictions?: AslStableLetter[];
+  source?: "full-frame" | "hand-crop";
+};
 
 /** Runs the approved ASL detector in the browser; camera frames never leave this tab. */
 export class AslYoloRecognizer {
@@ -180,17 +192,23 @@ export class AslYoloRecognizer {
       this.lastHandAt = timestamp;
       const handCrop = this.cropAroundHand(landmarks, this.video.videoWidth, this.video.videoHeight);
       void this.classifyFrame(handCrop)
-      .then((letter) => {
+      .then((result) => {
         if (this.stopped) return;
-        if (!letter) {
+        const debug: AslRecognitionDebug = {
+          topPredictions: result.topPredictions ?? [],
+          handBoxHeightPercent: handCrop.boxHeightPercent,
+          inputSource: result.source ?? "none",
+        };
+        if (!result.letter) {
           this.onUpdate({
             handDetected: true,
             status: "Hand tracked, but the letter is unclear. Keep your whole hand in view and adjust its distance.",
             modelReady: true,
+            debug,
           });
           return;
         }
-        this.consumePrediction(letter, timestamp);
+        this.consumePrediction(result.letter, timestamp, debug);
       })
       .catch((error: unknown) => {
         if (!this.stopped) {
@@ -209,30 +227,31 @@ export class AslYoloRecognizer {
           handDetected: false,
           status: error instanceof Error ? error.message : "Hand tracking failed for this frame.",
           modelReady: Boolean(this.session),
+          debug: { topPredictions: [], handBoxHeightPercent: 0, inputSource: "none" },
         });
       }
     }
   };
 
-  private async classifyFrame(handCrop: FrameCrop): Promise<AslStableLetter | undefined> {
+  private async classifyFrame(handCrop: HandCrop): Promise<FramePrediction> {
     const context = this.context;
     const session = this.session;
     const manifest = this.manifest;
-    if (!context || !session || !manifest || !this.video.videoWidth || !this.video.videoHeight) return undefined;
+    if (!context || !session || !manifest || !this.video.videoWidth || !this.video.videoHeight) return {};
 
     // Keep the model's original full-frame view as the primary input.
     const fullFrame = { x: 0, y: 0, width: this.video.videoWidth, height: this.video.videoHeight };
     const fullFramePrediction = await this.predictCrop(fullFrame);
     if (this.stopped || (fullFramePrediction.letter?.confidence ?? 0) >= CONFIDENCE_THRESHOLD) {
-      return fullFramePrediction.letter;
+      return { ...fullFramePrediction, source: "full-frame" };
     }
 
     // Use landmarks only for a second, closer view when the full-frame result is weak.
     const handCropPrediction = await this.predictCrop(handCrop);
-    if (this.stopped) return undefined;
+    if (this.stopped) return {};
     return (handCropPrediction.letter?.confidence ?? 0) > (fullFramePrediction.letter?.confidence ?? 0)
-      ? handCropPrediction.letter
-      : fullFramePrediction.letter;
+      ? { ...handCropPrediction, source: "hand-crop" }
+      : { ...fullFramePrediction, source: "full-frame" };
   }
 
   private async predictCrop(crop: FrameCrop): Promise<FramePrediction> {
@@ -270,26 +289,28 @@ export class AslYoloRecognizer {
       throw new Error("The ASL model returned an invalid detection result.");
     }
 
-    let bestConfidence = 0;
-    let bestClass = -1;
+    // Group duplicate detector boxes by class so diagnostics show distinct letters.
+    const bestByClass = new Map<number, number>();
     for (let offset = 0; offset < detections.length; offset += 6) {
       const confidence = detections[offset + 4];
       const classIndex = Math.round(detections[offset + 5]);
-      if (confidence > bestConfidence && classIndex >= 0 && classIndex < this.labels.length) {
-        bestConfidence = confidence;
-        bestClass = classIndex;
+      if (confidence > 0 && classIndex >= 0 && classIndex < this.labels.length) {
+        bestByClass.set(classIndex, Math.max(confidence, bestByClass.get(classIndex) ?? 0));
       }
     }
-    if (bestClass < 0) return {};
+    const topPredictions = [...bestByClass.entries()]
+      .map(([classIndex, confidence]) => ({ label: this.labels[classIndex], confidence }))
+      .sort((left, right) => right.confidence - left.confidence)
+      .slice(0, 3);
 
-    return { letter: { label: this.labels[bestClass], confidence: bestConfidence } };
+    return { letter: topPredictions[0], topPredictions };
   }
 
   private cropAroundHand(
     landmarks: Array<{ x: number; y: number }>,
     frameWidth: number,
     frameHeight: number,
-  ): FrameCrop {
+  ): HandCrop {
     const minX = Math.min(...landmarks.map((point) => point.x)) * frameWidth;
     const maxX = Math.max(...landmarks.map((point) => point.x)) * frameWidth;
     const minY = Math.min(...landmarks.map((point) => point.y)) * frameHeight;
@@ -297,12 +318,13 @@ export class AslYoloRecognizer {
     const handSize = Math.max(maxX - minX, maxY - minY);
     // A minimum crop keeps distant hands large enough to preserve useful detail.
     const cropSize = Math.max(handSize * 1.8, 0.3 * Math.min(frameWidth, frameHeight));
-    return this.clampSquareCrop((minX + maxX) / 2, (minY + maxY) / 2, cropSize, {
+    const crop = this.clampSquareCrop((minX + maxX) / 2, (minY + maxY) / 2, cropSize, {
       x: 0,
       y: 0,
       width: frameWidth,
       height: frameHeight,
     });
+    return { ...crop, boxHeightPercent: ((maxY - minY) / frameHeight) * 100 };
   }
 
   private clampSquareCrop(centerX: number, centerY: number, size: number, frame: FrameCrop): FrameCrop {
@@ -322,6 +344,7 @@ export class AslYoloRecognizer {
         handDetected: false,
         status: "Show one ASL letter clearly; lower your hand between letters.",
         modelReady: Boolean(this.session),
+        debug: { topPredictions: [], handBoxHeightPercent: 0, inputSource: "none" },
       });
     } else if (this.lockedUntilRelease) {
       // Keep the waiting message current while a committed sign is being released.
@@ -333,11 +356,16 @@ export class AslYoloRecognizer {
           : "Lower your hand to sign again.",
         prediction: current,
         modelReady: Boolean(this.session),
+        debug: { topPredictions: [], handBoxHeightPercent: 0, inputSource: "none" },
       });
     }
   }
 
-  private consumePrediction(letter: AslStableLetter, timestamp: number): void {
+  private consumePrediction(
+    letter: AslStableLetter,
+    timestamp: number,
+    debug: AslRecognitionDebug,
+  ): void {
     this.lastHandAt = timestamp;
     this.lastPrediction = letter;
     if (letter.confidence < CONFIDENCE_THRESHOLD) {
@@ -350,12 +378,14 @@ export class AslYoloRecognizer {
           status: `Lower your hand to sign again. Current prediction: ${letter.label} (${Math.round(letter.confidence * 100)}%).`,
           prediction: letter,
           modelReady: true,
+          debug,
         }
         : {
           handDetected: true,
           status: `Unclear sign (${Math.round(letter.confidence * 100)}%). Try again or type.`,
           prediction: letter,
           modelReady: true,
+          debug,
         });
       return;
     }
@@ -373,6 +403,7 @@ export class AslYoloRecognizer {
           status: `Confirming ${letter.label} (${this.stableCount}/${STABLE_PREDICTIONS_REQUIRED}).`,
           prediction: letter,
           modelReady: true,
+          debug,
         });
         return;
       }
@@ -383,6 +414,7 @@ export class AslYoloRecognizer {
         status: `Added ${letter.label}. Lower your hand to sign again.`,
         prediction: letter,
         modelReady: true,
+        debug,
       });
       return;
     }
@@ -392,6 +424,7 @@ export class AslYoloRecognizer {
       status: `Lower your hand to sign again. Current prediction: ${letter.label} (${Math.round(letter.confidence * 100)}%).`,
       prediction: letter,
       modelReady: true,
+      debug,
     });
   }
 }
