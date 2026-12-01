@@ -92,7 +92,10 @@ export class AslYoloRecognizer {
 
       this.onUpdate({ handDetected: false, status: "Camera open. Loading hand tracking and the ASL A–Z model…", modelReady: false });
       // Serve matching local runtime assets so recognition also works offline.
-      ort.env.wasm.wasmPaths = `${import.meta.env.BASE_URL}runtime/onnxruntime/`;
+      // Override only the binary; ONNX Runtime's bundled loader avoids public-folder imports in Vite.
+      ort.env.wasm.wasmPaths = {
+        wasm: `${import.meta.env.BASE_URL}runtime/onnxruntime/ort-wasm-simd-threaded.jsep.wasm`,
+      };
       ort.env.wasm.numThreads = 1;
       const visionFiles = await FilesetResolver.forVisionTasks(
         `${import.meta.env.BASE_URL}runtime/mediapipe`,
