@@ -3,7 +3,7 @@ import * as ort from "onnxruntime-web";
 
 const IMAGE_SIZE = 512;
 const SAMPLE_INTERVAL_MS = 1000 / 15;
-const CONFIDENCE_THRESHOLD = 0.85;
+const CONFIDENCE_THRESHOLD = 0.70;
 const STABLE_PREDICTIONS_REQUIRED = 5;
 const RELEASE_TO_REARM_MS = 350;
 

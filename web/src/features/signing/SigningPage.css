@@ -1,0 +1,133 @@
+.signing-page {
+  min-height: 100vh;
+  padding: 36px 16px;
+  color: #1b2430;
+  background: #f1f5f8;
+  font-family: system-ui, sans-serif;
+}
+
+.signing-card {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 28px;
+  border: 1px solid #d9e2ea;
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 12px 36px rgb(30 54 80 / 8%);
+}
+
+.signing-eyebrow {
+  margin: 0;
+  color: #315f85;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+.signing-card h1 {
+  margin: 8px 0;
+  font-size: clamp(1.7rem, 5vw, 2.3rem);
+}
+
+.signing-intro,
+.signing-note {
+  color: #526170;
+  line-height: 1.55;
+}
+
+.signing-video-frame {
+  position: relative;
+  display: grid;
+  width: min(100%, 560px);
+  aspect-ratio: 4 / 3;
+  margin: 18px auto;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #17232e;
+}
+
+.signing-video-frame video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  transform: scaleX(-1);
+}
+
+.signing-crop-guide {
+  position: absolute;
+  top: 5%;
+  left: 50%;
+  width: min(72vw, 430px);
+  aspect-ratio: 1;
+  border: 2px dashed rgb(255 255 255 / 75%);
+  border-radius: 16px;
+  pointer-events: none;
+  transform: translateX(-50%);
+}
+
+.signing-camera-placeholder {
+  position: absolute;
+  color: #fff;
+}
+
+.signing-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 16px 0;
+}
+
+.signing-controls button {
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 9px;
+  color: white;
+  background: #245d83;
+  cursor: pointer;
+}
+
+.signing-controls button:disabled {
+  background: #a6b2bc;
+  cursor: not-allowed;
+}
+
+.signing-status {
+  min-height: 1.5em;
+  color: #315f85;
+}
+
+.signing-status.is-error {
+  color: #a12929;
+}
+
+.signing-draft-label {
+  display: block;
+  margin: 20px 0 7px;
+  font-weight: 650;
+}
+
+.signing-card textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 12px;
+  border: 1px solid #b8c6d2;
+  border-radius: 9px;
+  font: inherit;
+  resize: vertical;
+}
+
+.signing-note {
+  margin-bottom: 0;
+  font-size: 0.86rem;
+}
+
+kbd {
+  padding: 1px 6px;
+  border: 1px solid #c7d0d8;
+  border-radius: 4px;
+  background: #f7f9fb;
+  font: inherit;
+  font-weight: 700;
+}

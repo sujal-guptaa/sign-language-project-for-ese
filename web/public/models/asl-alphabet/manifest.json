@@ -1,0 +1,10 @@
+{
+  "model": "ASL Unified Letters YOLO11n",
+  "inputName": "images",
+  "outputName": "output0",
+  "inputSize": 512,
+  "labelsFile": "labels.json",
+  "outputFormat": "xyxy-confidence-class",
+  "confidenceThreshold": 0.85,
+  "stablePredictionsRequired": 1
+}
