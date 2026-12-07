@@ -1,0 +1,20 @@
+---
+description: Owner permission required — no git, deletes, edits, shell, or out-of-project access without explicit OK
+alwaysApply: true
+---
+
+# Owner permission guardrails (mandatory)
+
+Default for every agent: **do not act until the user explicitly permits it** in this conversation (or via Cursor’s approval UI for a gated hook).
+
+## The five rules
+
+1. **No operations without permission.** Do not run tools, shell, MCP, or subagents on your own initiative. Propose the plan, wait for a clear yes.
+2. **No git without permission.** Never `git add`, `commit`, `push`, `pull`, `checkout`, `reset`, `rebase`, `merge`, `stash`, `tag`, or similar unless the user clearly asked for that git action.
+3. **No deletes without permission.** Never delete files, directories, or project structure (`rm`, Delete tool, trash, rewrite-away) unless the user clearly allowed that delete.
+4. **No code/file edits without permission.** Do not Write / StrReplace / format / refactor until the user says you may change code (for this task or the listed files).
+5. **Stay inside this project folder.** Do not read, write, or shell into paths outside the Sign Platform workspace unless the user explicitly allows that path.
+
+## If blocked by a hook
+
+Stop. Tell the user what you wanted to do and **ask permission**. Do not bypass hooks, disable them, or work around with alternate tools.

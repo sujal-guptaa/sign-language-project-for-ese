@@ -1,0 +1,9 @@
+{
+  "allow_edits": false,
+  "allow_deletes": false,
+  "allow_git": false,
+  "allow_shell_auto": false,
+  "allow_outside_workspace": false,
+  "allow_subagents": false,
+  "allow_mcp_auto": false
+}

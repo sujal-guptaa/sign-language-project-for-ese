@@ -1,0 +1,28 @@
+---
+description: Sign Platform orientation — brief, modules, AI rules/hooks locations
+alwaysApply: true
+---
+
+# Sign Platform (overview)
+
+**Sign Platform**: write-by-signing in the browser, AI drafting via Spring Boot, ML training in Python only.
+
+## Before coding
+
+- Read `AGENT_BRIEF.md` (or `docs/AGENT_BRIEF.md`).
+- Respect `docs/architecture/module-boundaries.md`.
+- Agree through `contracts/`. `web` never calls `ml-service`; `ml-service` never touches the database.
+- Obey `owner-permission-guardrails.mdc` (permission before git, deletes, edits, shell, out-of-project access).
+
+## Repo map
+
+- `backend/` — Spring Boot modular monolith
+- `web/` — React + on-device landmarks / classifier / sentence builder
+- `ml-service/` — training, evaluation, export only
+- `contracts/`, `docs/`, `infra/`
+
+## AI collaboration layout
+
+- Rules: `.cursor/rules/*.mdc`
+- Hooks: `.cursor/hooks.json` + `.cursor/hooks/*`
+- How to extend: `.cursor/rules/README.md`, `.cursor/hooks/README.md`, `AGENTS.md`

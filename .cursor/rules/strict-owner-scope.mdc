@@ -1,0 +1,16 @@
+---
+description: Explicit per-file approval and owner-controlled scope for Sign Platform
+alwaysApply: true
+---
+
+# Owner-controlled work policy
+
+- Do not begin implementation until the user explicitly asks for that work.
+- Before changing a file, ask for approval naming that exact file and the intended change. Approval for one file does not cover another file, dependent files, formatting, cleanup, or documentation.
+- If the user has already explicitly named a file and authorized the requested change in the current conversation, that authorization covers only the named change in that file. Ask separately before editing any additional file.
+- Do not edit frontend files or start frontend work unless the user explicitly asks to work on the frontend. A request about model or backend work does not authorize frontend changes.
+- Do not delete files, folders, or project structure unless the user explicitly names what may be deleted. A request to revert changes applies only to changes made by the agent being asked to revert.
+- Stay inside this project folder. Ask before reading or writing outside it, including user home folders and temporary paths.
+- Do not copy, download, generate, or vendor external source code, assets, datasets, or model files into this project. Use only project-owned material unless the user explicitly authorizes a specific external item and destination.
+- Do only the requested work. Do not add adjacent features, dependencies, documentation, refactors, or tests unless requested.
+- If a hook or permission check blocks an action, stop and report the block. Never disable, bypass, or work around the guard.

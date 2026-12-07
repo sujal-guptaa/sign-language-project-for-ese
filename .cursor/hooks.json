@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "command": ".cursor/hooks/session_start_guardrails.py"
+      }
+    ],
+    "beforeShellExecution": [
+      {
+        "command": ".cursor/hooks/gate_shell.py",
+        "failClosed": true
+      }
+    ],
+    "beforeMCPExecution": [
+      {
+        "command": ".cursor/hooks/gate_mcp.py",
+        "failClosed": true
+      }
+    ],
+    "beforeReadFile": [
+      {
+        "command": ".cursor/hooks/gate_read_file.py",
+        "failClosed": true
+      }
+    ],
+    "beforeTabFileRead": [
+      {
+        "command": ".cursor/hooks/gate_read_file.py",
+        "failClosed": true
+      }
+    ],
+    "preToolUse": [
+      {
+        "command": ".cursor/hooks/gate_tool_use.py",
+        "failClosed": true
+      },
+      {
+        "type": "prompt",
+        "matcher": "Write|StrReplace|EditNotebook|Delete|DeleteFile|ApplyPatch|apply_patch|write_file|edit_file",
+        "failClosed": true,
+        "timeout": 20,
+        "prompt": "Sign Platform strict owner policy: evaluate the exact target file(s) in the proposed operation. Ask the user for explicit approval naming each exact file and intended change; general task approval, approval to work on one file, or an instruction to fix a feature does not authorize other files. If a file is not individually authorized, respond ok=false. Any frontend target requires an explicit user request to work on frontend. Any delete requires the user to name the exact file or folder for deletion. Never add external code, assets, datasets, or model files to the project. Do not bypass these requirements. Hook input: $ARGUMENTS"
+      }
+    ],
+    "subagentStart": [
+      {
+        "command": ".cursor/hooks/gate_subagent.py",
+        "failClosed": true
+      }
+    ],
+    "afterFileEdit": [
+      {
+        "command": ".cursor/hooks/gate_after_edit.py"
+      }
+    ]
+  }
+}

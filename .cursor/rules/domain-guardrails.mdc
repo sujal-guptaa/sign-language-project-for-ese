@@ -1,0 +1,16 @@
+---
+description: Product and privacy guardrails for the ISL writing aid
+alwaysApply: true
+---
+
+# Product and privacy guardrails
+
+- Describe the product as a **limited-vocabulary ISL-to-English writing aid**, not a complete sign-language interpreter. Version one targets 20 supported glosses plus an internal unknown/reject class.
+- Keep camera frames on the user's device. Dataset collection stores landmarks only and requires informed consent; never store raw video.
+- Treat recognition as a draft. Show confidence, represent uncertain results as unclear, and let the user edit before use.
+- Recognition must never submit to AI. Only an explicit user action sends a reviewed prompt; typing is always available as a fallback.
+- Provide selectable word-sign and fingerspelling modes. Word mode inserts spaces between committed word signs; fingerspelling mode uses an ISL SPACE control to finish a spelled word. Switching modes must preserve the draft.
+- Keep AI provider calls and credentials in the authenticated backend. The browser never calls a provider directly, and provider code stays behind the `LlmClient` port.
+- Keep all relational database work on PostgreSQL with Flyway. Do not add MySQL or H2 substitutes.
+- Preserve module boundaries from `docs/architecture/module-boundaries.md`; communicate across modules through their public APIs or declared events.
+- Keep the demo scope focused on the 20-sign prototype and the agreed roadmap. Video calls remain deferred.
