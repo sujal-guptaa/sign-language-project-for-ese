@@ -1,10 +1,13 @@
+import { matchesTrackedHand } from "./detectionGeometry";
+import { HandAbsence } from "./handAbsence";
+import { requiresMotion } from "./motionLetters";
 import { FilesetResolver, HandLandmarker } from "@mediapipe/tasks-vision";
 import * as ort from "onnxruntime-web";
 
 const IMAGE_SIZE = 512;
 const SAMPLE_INTERVAL_MS = 1000 / 15;
 const CONFIDENCE_THRESHOLD = 0.70;
-const STABLE_PREDICTIONS_REQUIRED = 5;
+const STABLE_PREDICTIONS_REQUIRED = 2;
 const RELEASE_TO_REARM_MS = 350;
 
 export interface AslStableLetter {
@@ -23,6 +26,7 @@ export interface AslRecognitionSnapshot {
 export interface AslRecognitionDebug {
   topPredictions: AslStableLetter[];
   handBoxHeightPercent: number;
+  box?: { left: number; top: number; width: number; height: number };
   inputSource: "full-frame" | "hand-crop" | "none";
 }
 
@@ -37,7 +41,7 @@ interface ModelManifest {
 type OnUpdate = (state: AslRecognitionSnapshot) => void;
 type OnStableLetter = (letter: AslStableLetter) => void;
 type FrameCrop = { x: number; y: number; width: number; height: number };
-type HandCrop = FrameCrop & { boxHeightPercent: number };
+type HandCrop = FrameCrop & { box: AslRecognitionDebug["box"]; boxHeightPercent: number; bounds: FrameCrop };
 type FramePrediction = {
   letter?: AslStableLetter;
   topPredictions?: AslStableLetter[];
@@ -53,13 +57,16 @@ export class AslYoloRecognizer {
   private labels: string[] = [];
   private animationFrame = 0;
   private lastSampleAt = 0;
-  private lastHandAt = 0;
+  private readonly handAbsence = new HandAbsence();
   private lastStableLabel = "";
   private stableCount = 0;
-  private lastPrediction?: AslStableLetter;
   private lockedUntilRelease = false;
   private inFlight = false;
   private stopped = true;
+  private readonly frame = document.createElement("canvas");
+  private readonly frameContext = this.frame.getContext("2d");
+  private readonly input = new Float32Array(IMAGE_SIZE * IMAGE_SIZE * 3);
+  private lastVideoTime = -1;
   private readonly canvas = document.createElement("canvas");
   private readonly context = this.canvas.getContext("2d", { willReadFrequently: true });
 
@@ -67,6 +74,7 @@ export class AslYoloRecognizer {
     private readonly video: HTMLVideoElement,
     private readonly onUpdate: OnUpdate,
     private readonly onStableLetter: OnStableLetter,
+    private readonly onTrack: (box: AslRecognitionDebug["box"]) => void = () => {},
   ) {
     this.canvas.width = IMAGE_SIZE;
     this.canvas.height = IMAGE_SIZE;
@@ -181,23 +189,35 @@ export class AslYoloRecognizer {
     if (this.inFlight || timestamp - this.lastSampleAt < SAMPLE_INTERVAL_MS || !this.session || !this.handLandmarker) return;
     if (this.video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !this.context) return;
 
+    // Never count a repeated camera frame as a second confirmation.
+    if (this.video.currentTime === this.lastVideoTime || !this.frameContext) return;
+    this.lastVideoTime = this.video.currentTime;
     this.lastSampleAt = timestamp;
     this.inFlight = true;
     try {
-      const result = this.handLandmarker.detectForVideo(this.video, timestamp);
+      // Tracking and both detector views must see the same instant, even on slow devices.
+      if (this.frame.width !== this.video.videoWidth || this.frame.height !== this.video.videoHeight) {
+        this.frame.width = this.video.videoWidth;
+        this.frame.height = this.video.videoHeight;
+      }
+      this.frameContext.drawImage(this.video, 0, 0);
+      const result = this.handLandmarker.detectForVideo(this.frame, timestamp);
       const landmarks = result.landmarks[0];
       if (!landmarks) {
+        this.onTrack(undefined);
         this.handleNoDetection(timestamp);
         this.inFlight = false;
         return;
       }
 
-      this.lastHandAt = timestamp;
+      this.handAbsence.reset();
       const handCrop = this.cropAroundHand(landmarks, this.video.videoWidth, this.video.videoHeight);
+      this.onTrack(handCrop.box);
       void this.classifyFrame(handCrop)
       .then((result) => {
         if (this.stopped) return;
         const debug: AslRecognitionDebug = {
+          box: handCrop.box,
           topPredictions: result.topPredictions ?? [],
           handBoxHeightPercent: handCrop.boxHeightPercent,
           inputSource: result.source ?? "none",
@@ -216,10 +236,11 @@ export class AslYoloRecognizer {
           });
           return;
         }
-        this.consumePrediction(result.letter, timestamp, debug);
+        this.consumePrediction(result.letter, debug);
       })
       .catch((error: unknown) => {
         if (!this.stopped) {
+          this.stableCount = 0;
           this.onUpdate({
             handDetected: false,
             status: error instanceof Error ? error.message : "ASL recognition failed for this frame.",
@@ -229,6 +250,9 @@ export class AslYoloRecognizer {
       })
       .finally(() => { this.inFlight = false; });
     } catch (error) {
+      // A tracking error is not evidence that the hand stayed absent.
+      this.handAbsence.reset();
+      this.stableCount = 0;
       this.inFlight = false;
       if (!this.stopped) {
         this.onUpdate({
@@ -247,22 +271,18 @@ export class AslYoloRecognizer {
     const manifest = this.manifest;
     if (!context || !session || !manifest || !this.video.videoWidth || !this.video.videoHeight) return {};
 
-    // Keep the model's original full-frame view as the primary input.
-    const fullFrame = { x: 0, y: 0, width: this.video.videoWidth, height: this.video.videoHeight };
-    const fullFramePrediction = await this.predictCrop(fullFrame);
-    if (this.stopped || (fullFramePrediction.letter?.confidence ?? 0) >= CONFIDENCE_THRESHOLD) {
-      return { ...fullFramePrediction, source: "full-frame" };
+    // Use the original full camera view first and retry weak results on the hand crop.
+    const wide = await this.predictCrop({ x: 0, y: 0, width: this.frame.width, height: this.frame.height }, handCrop.bounds);
+    if (this.stopped || (wide.letter?.confidence ?? 0) >= CONFIDENCE_THRESHOLD) {
+      return { ...wide, source: "full-frame" };
     }
-
-    // Use landmarks only for a second, closer view when the full-frame result is weak.
-    const handCropPrediction = await this.predictCrop(handCrop);
-    if (this.stopped) return {};
-    return (handCropPrediction.letter?.confidence ?? 0) > (fullFramePrediction.letter?.confidence ?? 0)
-      ? { ...handCropPrediction, source: "hand-crop" }
-      : { ...fullFramePrediction, source: "full-frame" };
+    const close = await this.predictCrop(handCrop, handCrop.bounds);
+    return (close.letter?.confidence ?? 0) > (wide.letter?.confidence ?? 0)
+      ? { ...close, source: "hand-crop" }
+      : { ...wide, source: "full-frame" };
   }
 
-  private async predictCrop(crop: FrameCrop): Promise<FramePrediction> {
+  private async predictCrop(crop: FrameCrop, handBounds: FrameCrop): Promise<FramePrediction> {
     const context = this.context;
     const session = this.session;
     const manifest = this.manifest;
@@ -276,11 +296,12 @@ export class AslYoloRecognizer {
     const top = Math.floor((IMAGE_SIZE - height) / 2);
     context.fillStyle = "rgb(114, 114, 114)";
     context.fillRect(0, 0, IMAGE_SIZE, IMAGE_SIZE);
-    context.drawImage(this.video, crop.x, crop.y, crop.width, crop.height, left, top, width, height);
+    context.drawImage(this.frame, crop.x, crop.y, crop.width, crop.height, left, top, width, height);
 
     const pixels = context.getImageData(0, 0, IMAGE_SIZE, IMAGE_SIZE).data;
     const planeSize = IMAGE_SIZE * IMAGE_SIZE;
-    const input = new Float32Array(planeSize * 3);
+    // Only one inference runs at a time, so reuse the RGB buffer.
+    const input = this.input;
     for (let pixel = 0; pixel < planeSize; pixel += 1) {
       const source = pixel * 4;
       input[pixel] = pixels[source] / 255;
@@ -302,6 +323,7 @@ export class AslYoloRecognizer {
     for (let offset = 0; offset < detections.length; offset += 6) {
       const confidence = detections[offset + 4];
       const classIndex = Math.round(detections[offset + 5]);
+      if (!matchesTrackedHand(detections, offset, crop, handBounds, scale, left, top)) continue;
       if (confidence > 0 && classIndex >= 0 && classIndex < this.labels.length) {
         bestByClass.set(classIndex, Math.max(confidence, bestByClass.get(classIndex) ?? 0));
       }
@@ -332,7 +354,14 @@ export class AslYoloRecognizer {
       width: frameWidth,
       height: frameHeight,
     });
-    return { ...crop, boxHeightPercent: ((maxY - minY) / frameHeight) * 100 };
+    // Mirror the overlay to match the selfie preview only.
+    const padding = handSize * 0.1;
+    const x1 = Math.max(0, minX - padding);
+    const y1 = Math.max(0, minY - padding);
+    const x2 = Math.min(frameWidth, maxX + padding);
+    const y2 = Math.min(frameHeight, maxY + padding);
+    const box = { left: 100 * (1 - x2 / frameWidth), top: 100 * y1 / frameHeight, width: 100 * (x2 - x1) / frameWidth, height: 100 * (y2 - y1) / frameHeight };
+    return { ...crop, box, boxHeightPercent: ((maxY - minY) / frameHeight) * 100, bounds: { x: x1, y: y1, width: x2 - x1, height: y2 - y1 } };
   }
 
   private clampSquareCrop(centerX: number, centerY: number, size: number, frame: FrameCrop): FrameCrop {
@@ -346,7 +375,9 @@ export class AslYoloRecognizer {
     // A missing hand breaks the consecutive-prediction streak immediately.
     this.lastStableLabel = "";
     this.stableCount = 0;
-    if (timestamp - this.lastHandAt > RELEASE_TO_REARM_MS) {
+    // Start the release timer at the first missing observation, not the last
+    // tracked frame: inference may delay the next observation by hundreds of ms.
+    if (this.handAbsence.reached(timestamp, RELEASE_TO_REARM_MS)) {
       this.lockedUntilRelease = false;
       this.onUpdate({
         handDetected: false,
@@ -356,26 +387,35 @@ export class AslYoloRecognizer {
       });
     } else if (this.lockedUntilRelease) {
       // Keep the waiting message current while a committed sign is being released.
-      const current = this.lastPrediction;
       this.onUpdate({
         handDetected: false,
-        status: current
-          ? `Lower your hand to sign again. Current prediction: ${current.label} (${Math.round(current.confidence * 100)}%).`
-          : "Lower your hand to sign again.",
-        prediction: current,
+        status: "Keep your hand down briefly.",
         modelReady: Boolean(this.session),
         debug: { topPredictions: [], handBoxHeightPercent: 0, inputSource: "none" },
       });
+    } else {
+      this.onUpdate({ handDetected: false, status: "Show one hand in view.", modelReady: true });
     }
   }
 
   private consumePrediction(
     letter: AslStableLetter,
-    timestamp: number,
     debug: AslRecognitionDebug,
   ): void {
-    this.lastHandAt = timestamp;
-    this.lastPrediction = letter;
+    if (requiresMotion(letter.label)) {
+      // A single frame cannot identify motion letters; do not auto-commit a guess.
+      this.lastStableLabel = "";
+      this.stableCount = 0;
+      this.onUpdate({
+        handDetected: true,
+        status: this.lockedUntilRelease ? "Lower your hand to sign again." : "J and Z need motion; type them manually.",
+        prediction: letter,
+        modelReady: true,
+        debug,
+      });
+      return;
+    }
+
     if (letter.confidence < CONFIDENCE_THRESHOLD) {
       // Low-confidence frames cannot count toward a stable sign.
       this.lastStableLabel = "";
@@ -399,7 +439,7 @@ export class AslYoloRecognizer {
     }
 
     if (!this.lockedUntilRelease) {
-      // Require five consecutive confident frames of the same letter.
+      // Require two consecutive confident frames of the same letter.
       if (letter.label === this.lastStableLabel) this.stableCount += 1;
       else {
         this.lastStableLabel = letter.label;
